@@ -1,0 +1,9 @@
+pyttsx3>=2.90
+SpeechRecognition>=3.10.0
+pywhatkit>=5.4
+pyjokes>=0.6.0
+wikipedia>=1.4.0
+youtube-search-python>=1.6.6
+setuptools>=82.0.0
+numpy>=2.4.4
+sounddevice>=0.5.5
