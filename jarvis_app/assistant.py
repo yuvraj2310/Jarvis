@@ -12,10 +12,14 @@ from pathlib import Path
 from typing import Callable
 
 from command_catalog import TRIGGER_TO_ACTION, help_text, supported_phrase_count
+from . import __version__
+from .ai import AIResponder
 from .compat import ensure_distutils_compat
+from .desktop import DesktopController
 from .listener import Listener
+from .search import SearchController
 from .speech import Speaker
-from .storage import TextStore
+from .storage import JsonStore, TextStore
 from .youtube import YouTubeController
 
 ensure_distutils_compat()
@@ -39,13 +43,20 @@ except Exception:
 class JarvisAssistant:
     def __init__(self, name: str = "Jarvis") -> None:
         self.name = name
+        self.version = __version__
         self.base_dir = Path(__file__).resolve().parent.parent
         self.notes = TextStore(self.base_dir / "jarvis_notes.txt")
         self.todos = TextStore(self.base_dir / "jarvis_todos.txt")
         self.reminders = TextStore(self.base_dir / "jarvis_reminders.txt")
+        self.profile_store = JsonStore(self.base_dir / "jarvis_profile.json")
+        self.profile = self.profile_store.read()
         self.speaker = Speaker()
         self.listener = Listener(self.respond)
-        self.youtube = YouTubeController()
+        self.search = SearchController()
+        self.youtube = YouTubeController(self.search)
+        self.desktop = DesktopController()
+        self.ai = AIResponder()
+        self.recent_commands: list[str] = []
         self.running = True
         self.handlers: dict[str, Callable[[str], str]] = {
             "greet": self._greet,
@@ -112,9 +123,21 @@ class JarvisAssistant:
             "search_google": self._search_google,
             "search_youtube": self._search_youtube,
             "search_wikipedia": self._search_wikipedia,
+            "smart_search": self._smart_search,
             "play_youtube": self._play_youtube,
             "play_first_result": lambda _: self.youtube.play_result(0),
             "play_second_result": lambda _: self.youtube.play_result(1),
+            "play_third_result": lambda _: self.youtube.play_result(2),
+            "play_fourth_result": lambda _: self.youtube.play_result(3),
+            "open_first_result": lambda _: self.search.open_result(0),
+            "open_second_result": lambda _: self.search.open_result(1),
+            "open_third_result": lambda _: self.search.open_result(2),
+            "open_fourth_result": lambda _: self.search.open_result(3),
+            "pending_tasks": self._pending_tasks,
+            "summarize_notes": self._summarize_notes,
+            "remember_preference": self._remember_preference,
+            "recall_profile": self._recall_profile,
+            "ask_ai": self._ask_ai,
             "pause_media": lambda _: self._send_media_key(0xB3, "Toggling play or pause."),
             "resume_media": lambda _: self._send_media_key(0xB3, "Toggling play or pause."),
             "calculate": self._calculate,
@@ -136,7 +159,7 @@ class JarvisAssistant:
 
     def run(self) -> None:
         self.respond(
-            f"{self.name} is ready. I can speak, listen, write notes, manage tasks, and understand {supported_phrase_count()} command phrases."
+            f"{self.name} {self.version} is ready. I can speak, listen, write notes, manage tasks, and understand {supported_phrase_count()} command phrases."
         )
         if not self.listener.speech_available:
             self.respond("SpeechRecognition is not installed, so microphone listening is off until you install the requirements.")
@@ -158,15 +181,50 @@ class JarvisAssistant:
 
     def handle_command(self, command: str) -> str:
         clean = " ".join(command.lower().strip().split())
+        self._remember_recent_command(clean)
+        if clean.startswith(("ask ai ", "jarvis ai ", "ai question ")):
+            return self._ask_ai(clean)
         action = TRIGGER_TO_ACTION.get(clean)
         if action and action in self.handlers:
             return self.handlers[action](clean)
+        app_request = self._parse_dynamic_app_request(clean)
+        if app_request:
+            action_name, app_name = app_request
+            if action_name == "open":
+                return self.desktop.open_app(app_name)
+            return self.desktop.close_app(app_name)
+        profile_statement = self._parse_profile_statement(clean)
+        if profile_statement:
+            key, value = profile_statement
+            self.profile[key] = value
+            self._save_profile()
+            label = key.replace("_", " ")
+            return f"I will remember your {label} is {value}."
+        profile_question = self._parse_profile_question(clean)
+        if profile_question:
+            return profile_question
+        smart_search = self._parse_smart_search(clean)
+        if smart_search:
+            provider, query = smart_search
+            return self.search.search(query, provider)
         if clean.startswith("play ") and "youtube" in clean:
             return self._play_youtube(clean)
         if clean.startswith("play first"):
             return self.youtube.play_result(0)
         if clean.startswith("play second"):
             return self.youtube.play_result(1)
+        if clean.startswith("play third"):
+            return self.youtube.play_result(2)
+        if clean.startswith("play fourth"):
+            return self.youtube.play_result(3)
+        if clean.startswith("open first result"):
+            return self.search.open_result(0)
+        if clean.startswith("open second result"):
+            return self.search.open_result(1)
+        if clean.startswith("open third result"):
+            return self.search.open_result(2)
+        if clean.startswith("open fourth result"):
+            return self.search.open_result(3)
         for trigger, mapped_action in TRIGGER_TO_ACTION.items():
             if clean.startswith(trigger) or trigger in clean:
                 handler = self.handlers.get(mapped_action)
@@ -176,13 +234,13 @@ class JarvisAssistant:
             return self._open_search(clean.replace("search ", "", 1), "https://www.google.com/search?q=", "Searching Google for")
         if clean.startswith("open "):
             return self._open_search(clean.replace("open ", "", 1), "https://www.google.com/search?q=", "I did not find a built-in app, so I searched Google for")
-        return "I did not understand that command yet. Say help to see the supported command groups."
+        return self.ai.answer(clean, self._profile_context())
 
     def _greet(self, _: str) -> str:
         return random.choice([
-            "Hello. I am ready to help.",
+            f"Hello. {self.name} {self.version} is ready to help.",
             "Hi. What would you like me to do?",
-            "Hello. Jarvis online and listening.",
+            f"Hello. {self.name} {self.version} online and listening.",
         ])
 
     def _exit(self, _: str) -> str:
@@ -293,7 +351,10 @@ class JarvisAssistant:
         ])
 
     def _who_are_you(self, _: str) -> str:
-        return "I am Jarvis, your Python desktop assistant for voice commands, notes, search, and quick actions."
+        return (
+            f"I am {self.name} {self.version}, your Python desktop assistant for voice commands, "
+            "smart search, notes, reminders, app control, and quick actions."
+        )
 
     def _how_are_you(self, _: str) -> str:
         return "I am functioning well and ready to work with you."
@@ -337,6 +398,16 @@ class JarvisAssistant:
     def _show_todos(self, _: str) -> str:
         return self._show_store(self.todos, "todo list")
 
+    def _pending_tasks(self, _: str) -> str:
+        content = self.todos.read()
+        if not content:
+            return "You do not have any pending tasks right now."
+        lines = [line for line in content.splitlines() if line.strip()]
+        preview = "; ".join(line.split("] ", 1)[-1] for line in lines[:3])
+        if len(lines) > 3:
+            preview += f"; and {len(lines) - 3} more"
+        return f"You have {len(lines)} pending tasks: {preview}."
+
     def _clear_todos(self, _: str) -> str:
         self.todos.clear()
         return "Your todo list is now empty."
@@ -361,33 +432,26 @@ class JarvisAssistant:
         query = self._extract_with_heads(command, ("search google", "google search", "find on google", "look up online", "search the web"))
         if not query:
             query = input("Google search query: ").strip()
-        return self._open_search(query, "https://www.google.com/search?q=", "Searching Google for")
+        return self.search.search(query, "google")
 
     def _search_youtube(self, command: str) -> str:
         query = self._extract_with_heads(command, ("search youtube", "find on youtube", "youtube search", "look on youtube", "search videos"))
         if not query:
             query = input("YouTube search query: ").strip()
-        if not query:
-            return "Please tell me what to search on YouTube."
-        self.youtube.cache_results(query)
-        return self._open_search(query, "https://www.youtube.com/results?search_query=", "Searching YouTube for")
+        return self.search.search(query, "youtube")
 
     def _search_wikipedia(self, command: str) -> str:
         query = self._extract_with_heads(command, ("search wikipedia", "wikipedia search", "look up on wikipedia", "find on wikipedia", "wiki search"))
         if not query:
             query = input("Wikipedia topic: ").strip()
-        if not query:
-            return "Please tell me what to search on Wikipedia."
-        if wikipedia is None:
-            webbrowser.open("https://en.wikipedia.org/wiki/" + urllib.parse.quote(query.replace(" ", "_")))
-            return f"Wikipedia package is unavailable, so I opened the topic page for {query}."
-        try:
-            summary = wikipedia.summary(query, sentences=2, auto_suggest=True)
-            print(summary)
-            return summary
-        except Exception:
-            webbrowser.open("https://en.wikipedia.org/wiki/" + urllib.parse.quote(query.replace(" ", "_")))
-            return f"I could not fetch the summary, so I opened Wikipedia for {query}."
+        return self.search.search(query, "wikipedia")
+
+    def _smart_search(self, command: str) -> str:
+        parsed = self._parse_smart_search(command)
+        if not parsed:
+            return "Tell me what you want to search, like search Python tutorials on YouTube."
+        provider, query = parsed
+        return self.search.search(query, provider)
 
     def _play_youtube(self, command: str) -> str:
         query = self._extract_youtube_play_query(command)
@@ -396,6 +460,39 @@ class JarvisAssistant:
         if not query:
             return "Please tell me what to play."
         return self.youtube.play_query(query)
+
+    def _summarize_notes(self, _: str) -> str:
+        content = self.notes.read()
+        if not content:
+            return "You do not have any notes to summarize yet."
+        lines = [line.split("] ", 1)[-1] for line in content.splitlines() if line.strip()]
+        if len(lines) == 1:
+            return f"You have one note: {lines[0]}"
+        preview = "; ".join(lines[:3])
+        if len(lines) > 3:
+            return f"You have {len(lines)} notes. The main items are {preview}; and {len(lines) - 3} more."
+        return f"You have {len(lines)} notes. The main items are {preview}."
+
+    def _remember_preference(self, command: str) -> str:
+        parsed = self._parse_profile_statement(command)
+        if not parsed:
+            return "Tell me something like remember my favorite browser is chrome."
+        key, value = parsed
+        self.profile[key] = value
+        self._save_profile()
+        return f"I will remember your {key.replace('_', ' ')} is {value}."
+
+    def _recall_profile(self, command: str) -> str:
+        direct = self._parse_profile_question(command)
+        if direct:
+            return direct
+        return self._profile_summary()
+
+    def _ask_ai(self, command: str) -> str:
+        prompt = self._extract_with_heads(command, ("ask ai", "jarvis ai", "ai question"))
+        if not prompt:
+            prompt = input("What should I ask the AI? ").strip()
+        return self.ai.answer(prompt, self._profile_context())
 
     def _calculate(self, command: str) -> str:
         expression = self._extract_with_heads(command, ("calculate", "solve math", "math answer", "do calculation", "compute this"))
@@ -457,3 +554,78 @@ class JarvisAssistant:
         if text.startswith("play ") and "youtube" in text:
             return text[5:].replace("youtube", "").strip(" :,-")
         return ""
+
+    def _parse_dynamic_app_request(self, command: str) -> tuple[str, str] | None:
+        open_match = re.fullmatch(r"(?:open|launch|start)\s+(?:app\s+)?(.+)", command)
+        if open_match:
+            app_name = open_match.group(1).strip()
+            if app_name == "browser" and self.profile.get("favorite_browser"):
+                app_name = str(self.profile["favorite_browser"])
+            return "open", app_name
+        close_match = re.fullmatch(r"(?:close|stop|quit)\s+(?:app\s+)?(.+)", command)
+        if close_match:
+            return "close", close_match.group(1).strip()
+        return None
+
+    def _parse_profile_statement(self, command: str) -> tuple[str, str] | None:
+        patterns = (
+            (r"(?:remember\s+)?my name is\s+(.+)", "user_name"),
+            (r"(?:remember\s+)?my favorite browser is\s+(.+)", "favorite_browser"),
+            (r"(?:remember\s+)?my favorite app is\s+(.+)", "favorite_app"),
+            (r"remember that i live in\s+(.+)", "location"),
+        )
+        for pattern, key in patterns:
+            match = re.fullmatch(pattern, command)
+            if match:
+                return key, match.group(1).strip(" .")
+        return None
+
+    def _parse_profile_question(self, command: str) -> str | None:
+        if command in {"what do you remember about me", "show my memory", "what do you know about me"}:
+            return self._profile_summary()
+        if command in {"what did i ask before", "what was my last command", "show recent commands"}:
+            if len(self.recent_commands) < 2:
+                return "I do not have enough recent command history yet."
+            return f"Your previous command was: {self.recent_commands[-2]}."
+        if command in {"what is my favorite browser", "which browser do i like"}:
+            browser = self.profile.get("favorite_browser")
+            return f"Your favorite browser is {browser}." if browser else "You have not told me your favorite browser yet."
+        if command in {"what is my name", "who am i"}:
+            user_name = self.profile.get("user_name")
+            return f"Your name is {user_name}." if user_name else "You have not told me your name yet."
+        return None
+
+    def _remember_recent_command(self, command: str) -> None:
+        self.recent_commands.append(command)
+        if len(self.recent_commands) > 12:
+            self.recent_commands = self.recent_commands[-12:]
+
+    def _profile_context(self) -> dict[str, str]:
+        return {key: str(value) for key, value in self.profile.items() if isinstance(value, (str, int, float))}
+
+    def _profile_summary(self) -> str:
+        if not self.profile:
+            return "I do not have any saved personal details yet."
+        parts = [f"{key.replace('_', ' ')}: {value}" for key, value in sorted(self.profile.items())]
+        return "Here is what I remember about you: " + "; ".join(parts) + "."
+
+    def _save_profile(self) -> None:
+        self.profile_store.write(self.profile)
+
+    def _parse_smart_search(self, command: str) -> tuple[str, str] | None:
+        text = command.lower().strip()
+        patterns = (
+            r"^(?:search|find|look up)\s+(?P<provider>google|youtube|wikipedia|wiki|github|maps|amazon)\s+for\s+(?P<query>.+)$",
+            r"^(?:search|find|look up)\s+(?P<query>.+?)\s+on\s+(?P<provider>google|youtube|wikipedia|wiki|github|maps|amazon)$",
+            r"^(?:search|find|look up)\s+(?P<query>.+?)\s+in\s+(?P<provider>google|youtube|wikipedia|wiki|github|maps|amazon)$",
+            r"^search\s+(?P<query>.+)$",
+        )
+        for pattern in patterns:
+            match = re.fullmatch(pattern, text)
+            if not match:
+                continue
+            provider = match.groupdict().get("provider") or "google"
+            query = match.groupdict().get("query", "").strip(" :,-")
+            if query:
+                return provider, query
+        return None

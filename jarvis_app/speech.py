@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -11,7 +12,16 @@ except Exception:
 
 class Speaker:
     def __init__(self) -> None:
-        self.engine = self._build_engine()
+        self.backend = self._resolve_backend()
+        self.engine = None
+        if self.backend in ("auto", "pyttsx3"):
+            self.engine = self._build_engine()
+
+    def _resolve_backend(self) -> str:
+        backend = os.getenv("JARVIS_TTS_BACKEND", "").strip().lower()
+        if backend in {"windows", "pyttsx3", "auto"}:
+            return backend
+        return "windows" if sys.platform.startswith("win") else "auto"
 
     def _build_engine(self):
         if pyttsx3 is None:
@@ -63,33 +73,71 @@ class Speaker:
     def speak(self, message: str) -> None:
         if not message.strip():
             return
-        if self.engine is not None:
-            try:
-                self.engine.stop()
-                self.engine.say(message)
-                self.engine.runAndWait()
-                return
-            except Exception:
-                pass
-        self._speak_with_windows_fallback(message)
 
-    def _speak_with_windows_fallback(self, message: str) -> None:
-        if not sys.platform.startswith("win"):
+        if self.backend == "windows":
+            if self._speak_with_windows_fallback(message):
+                return
+            self._ensure_engine()
+            self._speak_with_engine(message)
             return
+
+        if self.backend == "pyttsx3":
+            self._ensure_engine()
+            if self._speak_with_engine(message):
+                return
+            self._speak_with_windows_fallback(message)
+            return
+
+        # Auto mode: try engine first, then windows speech.
+        self._ensure_engine()
+        if self._speak_with_engine(message):
+            return
+        if self._speak_with_windows_fallback(message):
+            return
+        self._ensure_engine(force_rebuild=True)
+        self._speak_with_engine(message)
+
+    def _ensure_engine(self, force_rebuild: bool = False) -> None:
+        if force_rebuild or self.engine is None:
+            self.engine = self._build_engine()
+
+    def _speak_with_engine(self, message: str) -> bool:
+        if self.engine is None:
+            return False
+        try:
+            self.engine.say(message)
+            self.engine.runAndWait()
+            return True
+        except Exception:
+            return False
+
+    def _speak_with_windows_fallback(self, message: str) -> bool:
+        if not sys.platform.startswith("win"):
+            return False
         try:
             escaped = message.replace("'", "''")
             command = (
                 "Add-Type -AssemblyName System.Speech; "
                 "$speaker = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$preferred = $speaker.GetInstalledVoices() | "
+                "Where-Object { $_.Enabled -and $_.VoiceInfo.Gender -eq 'Male' -and $_.VoiceInfo.Culture.Name -like 'en*' } | "
+                "Select-Object -First 1; "
+                "if (-not $preferred) { "
+                "$preferred = $speaker.GetInstalledVoices() | "
+                "Where-Object { $_.Enabled -and $_.VoiceInfo.Gender -eq 'Male' } | "
+                "Select-Object -First 1 "
+                "}; "
+                "if ($preferred) { $speaker.SelectVoice($preferred.VoiceInfo.Name) }; "
                 "$speaker.Volume = 100; "
                 "$speaker.Rate = 0; "
                 f"$speaker.Speak('{escaped}')"
             )
-            subprocess.run(
-                ["powershell", "-NoProfile", "-Command", command],
+            completed = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-Command", command],
                 check=False,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            return completed.returncode == 0
         except Exception:
-            pass
+            return False

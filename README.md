@@ -1,6 +1,6 @@
-# Jarvis Python Assistant
+# Jarvis 2.0 Python Assistant
 
-This project gives you a Python-based Jarvis starter that can:
+This project gives you a Python-based Jarvis 2.0 starter that can:
 
 - speak replies with text to speech
 - listen from the microphone or fall back to typed commands

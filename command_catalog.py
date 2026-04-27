@@ -206,15 +206,51 @@ COMMAND_INTENTS: List[CommandIntent] = [
     CommandIntent("search_wikipedia", [
         "search wikipedia", "wikipedia search", "look up on wikipedia", "find on wikipedia", "wiki search"
     ], "Search Wikipedia."),
+    CommandIntent("smart_search", [
+        "search", "find", "look up", "search on google", "search on youtube"
+    ], "Route a search request to Google, YouTube, Wikipedia, GitHub, Maps, or Amazon."),
     CommandIntent("play_youtube", [
         "play song", "play on youtube", "play music", "play video", "youtube play"
     ], "Play media via YouTube."),
     CommandIntent("play_first_result", [
-        "play first", "play first result", "play first video", "open first result", "open first video"
+        "play first", "play first result", "play first video"
     ], "Play the first YouTube result from the latest search."),
     CommandIntent("play_second_result", [
-        "play second", "play second result", "play second video", "open second result", "open second video"
+        "play second", "play second result", "play second video"
     ], "Play the second YouTube result from the latest search."),
+    CommandIntent("play_third_result", [
+        "play third", "play third result", "play third video"
+    ], "Play the third YouTube result from the latest search."),
+    CommandIntent("play_fourth_result", [
+        "play fourth", "play fourth result", "play fourth video"
+    ], "Play the fourth YouTube result from the latest search."),
+    CommandIntent("open_first_result", [
+        "open first result", "open first video", "open result one", "open result 1"
+    ], "Open the first saved result from the latest search."),
+    CommandIntent("open_second_result", [
+        "open second result", "open second video", "open result two", "open result 2"
+    ], "Open the second saved result from the latest search."),
+    CommandIntent("open_third_result", [
+        "open third result", "open third video", "open result three", "open result 3"
+    ], "Open the third saved result from the latest search."),
+    CommandIntent("open_fourth_result", [
+        "open fourth result", "open fourth video", "open result four", "open result 4"
+    ], "Open the fourth saved result from the latest search."),
+    CommandIntent("pending_tasks", [
+        "pending tasks", "what are my pending tasks", "show pending tasks", "how many tasks do i have"
+    ], "Summarize the current todo list."),
+    CommandIntent("summarize_notes", [
+        "summarize notes", "summarize my notes", "note summary", "what are my notes about"
+    ], "Summarize saved notes."),
+    CommandIntent("remember_preference", [
+        "remember my favorite browser", "remember my name", "remember my favorite app", "remember that i live in"
+    ], "Save a small personal preference or detail."),
+    CommandIntent("recall_profile", [
+        "what do you remember about me", "show my memory", "what do you know about me", "what is my favorite browser", "what is my name"
+    ], "Recall saved personal details."),
+    CommandIntent("ask_ai", [
+        "ask ai", "jarvis ai", "ai question"
+    ], "Ask the AI responder a free-form question."),
     CommandIntent("pause_media", [
         "pause", "pause video", "pause song", "pause youtube", "pause music"
     ], "Pause currently playing media."),

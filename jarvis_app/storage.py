@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 from pathlib import Path
+from typing import Any
 
 
 class TextStore:
@@ -23,3 +25,19 @@ class TextStore:
 
     def has_content(self) -> bool:
         return bool(self.read())
+
+
+class JsonStore:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def read(self) -> dict[str, Any]:
+        if not self.path.exists():
+            return {}
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def write(self, data: dict[str, Any]) -> None:
+        self.path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
